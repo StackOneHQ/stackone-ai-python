@@ -785,6 +785,46 @@ class TestAPassedIdLooksItsEndUserUp:
         ]
         assert len(calls) == 1
 
+    def test_a_refusal_lists_again_rather_than_reuse_a_listing_older_than_its_request(self, monkeypatch):
+        """A listing started before the refused request was sent can predate a relink, so its
+        end user is not reused: the refusal makes a fresh GET /accounts."""
+        started, release = threading.Event(), threading.Event()
+        bodies = [
+            [_account("b", shared=False, origin_username="user-old")],
+            [_account("b", shared=False, origin_username="user-new")],
+        ]
+        calls: list[int] = []
+
+        def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            index = len(calls)
+            calls.append(index)
+            if index == 0:
+                started.set()
+                assert release.wait(timeout=5)
+            return httpx.Response(200, json=bodies[index], request=request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        mcp = _GuardedMcp(monkeypatch, {"b": "user-new"})
+        toolset = StackOneToolSet(api_key="k")
+        older = threading.Thread(target=toolset.fetch_accounts)
+        older.start()
+        assert started.wait(timeout=5)
+        guard = mcp._guard
+
+        def finish_the_older_listing_while_b_is_in_flight(headers: dict[str, str]) -> None:
+            if headers["x-account-id"] == "b" and "x-end-user-id" not in headers:
+                release.set()
+                older.join(timeout=5)
+            guard(headers)
+
+        monkeypatch.setattr(mcp, "_guard", finish_the_older_listing_while_b_is_in_flight)
+        assert [t.name for t in toolset.fetch_tools(account_ids=["b"])] == ["tool_b"]
+        assert [(h["x-account-id"], h.get("x-end-user-id")) for h in mcp.listed] == [
+            ("b", None),
+            ("b", "user-new"),
+        ]
+        assert len(calls) == 2
+
     def test_a_lookup_joins_the_latest_accounts_listing_still_in_flight(self, monkeypatch):
         """An older listing finishing must not stop a lookup joining a newer one in flight."""
         joined = threading.Event()
