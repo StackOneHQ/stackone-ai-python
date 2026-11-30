@@ -10,16 +10,16 @@ importers:
     devDependencies:
       '@hono/mcp':
         specifier: 0.3.5
-        version: 0.3.5(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@4.13.17))(hono@4.13.17)(zod@4.6.7)
+        version: 0.3.5(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@4.13.20))(hono@4.13.20)(zod@4.6.7)
       '@hono/node-server':
         specifier: ^2.1.9
-        version: 2.1.9(hono@4.13.17)
+        version: 2.1.9(hono@4.13.20)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
       hono:
-        specifier: 4.13.17
-        version: 4.13.17
+        specifier: 4.13.20
+        version: 4.13.20
       node:
         specifier: runtime:22.23.5
         version: runtime:22.23.5
@@ -392,8 +392,8 @@ packages:
       unstorage:
         optional: true
 
-  hono@4.13.17:
-    resolution: {integrity: sha512-vZIcbkvjOR5hHRWERbGkr8fGfF0GGM1ooYkuH448iO3b2AdVEr3AXZSw4Z3Kn+1L5z0CVoVeyV29VGYmFh05kQ==}
+  hono@4.13.20:
+    resolution: {integrity: sha512-xo6gecEJQ+CjTtOUUbcLHE8CdRKMeF4qITe+DT+OhFnSUmZR/ZBa9XavAfiGh4HlukmlaHFdaK4dz5tkTYFNmA==}
     engines: {node: '>=16.9.0'}
 
   http-errors@2.0.1:
@@ -801,21 +801,21 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/mcp@0.3.5(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@4.13.17))(hono@4.13.17)(zod@4.6.7)':
+  '@hono/mcp@0.3.5(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@4.13.20))(hono@4.13.20)(zod@4.6.7)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
-      hono: 4.13.17
-      hono-rate-limiter: 0.5.4(hono@4.13.17)
+      hono: 4.13.20
+      hono-rate-limiter: 0.5.4(hono@4.13.20)
       pkce-challenge: 5.0.1
       zod: 4.6.7
 
-  '@hono/node-server@2.1.9(hono@4.13.17)':
+  '@hono/node-server@2.1.9(hono@4.13.20)':
     dependencies:
-      hono: 4.13.17
+      hono: 4.13.20
 
   '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
     dependencies:
-      '@hono/node-server': 2.1.9(hono@4.13.17)
+      '@hono/node-server': 2.1.9(hono@4.13.20)
       ajv: 8.20.0
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
@@ -825,7 +825,7 @@ snapshots:
       eventsource-parser: 3.1.1
       express: 5.3.0
       express-rate-limit: 8.7.3(express@5.3.0)
-      hono: 4.13.17
+      hono: 4.13.20
       jose: 6.2.15
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
@@ -1052,11 +1052,11 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono-rate-limiter@0.5.4(hono@4.13.17):
+  hono-rate-limiter@0.5.4(hono@4.13.20):
     dependencies:
-      hono: 4.13.17
+      hono: 4.13.20
 
-  hono@4.13.17: {}
+  hono@4.13.20: {}
 
   http-errors@2.0.1:
     dependencies:
