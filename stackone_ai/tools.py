@@ -1431,9 +1431,10 @@ class StackOneMcpTool(StackOneTool):
     # Looked up per request, so a tool keeps up with a later GET /accounts and with
     # set_account_id().
     _end_user_id_of: Callable[[str], str | None] | None = PrivateAttr(default=None)
-    # Also set by the toolset: given the API's refusal of a request sent without an end
-    # user, looks the account's end user up, and says whether there now is one to retry with.
-    _look_up_end_user: Callable[[str, Exception], bool] | None = PrivateAttr(default=None)
+    # Also set by the toolset: called as a request is made, it returns the look-up that, given
+    # the API's refusal of that request for want of an end user, looks the account's end user
+    # up, and says whether there now is one to retry with.
+    _end_user_look_up: Callable[[], Callable[[str, Exception], bool]] | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -1536,10 +1537,11 @@ class StackOneMcpTool(StackOneTool):
             )
 
         account_id = self._account_id
+        look_up = self._end_user_look_up() if self._end_user_look_up is not None else None
         without_end_user = (
             [account_id] if account_id is not None and self._recorded_end_user_id() is None else []
         )
-        return retry_for_end_user(call, without_end_user, self._look_up_end_user)
+        return retry_for_end_user(call, without_end_user, look_up)
 
 
 @dataclass(frozen=True)

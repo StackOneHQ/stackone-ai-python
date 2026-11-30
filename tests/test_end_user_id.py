@@ -11,12 +11,13 @@ import concurrent.futures
 import json
 import logging
 import threading
+from functools import partial
 from typing import Any
 
 import httpx
 import pytest
 
-from stackone_ai.tools import McpToolDefinition, StackOneMcpTool
+from stackone_ai.tools import McpToolDefinition, RateLimitRetryingClient, StackOneMcpTool
 from stackone_ai.toolset import StackOneToolSet
 from stackone_ai.types import StackOneAPIError, ToolParameters, ToolsetConfigError
 
@@ -725,6 +726,7 @@ class TestAPassedIdLooksItsEndUserUp:
 
     def test_requests_refused_together_share_one_accounts_listing(self, monkeypatch):
         joined = threading.Event()
+        base_url = "https://same-listing.invalid"
 
         class Listing(concurrent.futures.Future):  # type: ignore[type-arg]
             def result(self, timeout: float | None = None) -> Any:
@@ -734,10 +736,10 @@ class TestAPassedIdLooksItsEndUserUp:
                 return super().result(timeout)
 
         monkeypatch.setattr(concurrent.futures, "Future", Listing)
-        calls: list[int] = []
+        calls: list[tuple[str, str]] = []
 
-        def handle(_self: Any, request: httpx.Request) -> httpx.Response:
-            calls.append(1)
+        def handle(request: httpx.Request) -> httpx.Response:
+            calls.append((request.method, str(request.url)))
             assert joined.wait(timeout=5)
             body = [
                 _account("a", shared=False, origin_username="user-a"),
@@ -745,18 +747,125 @@ class TestAPassedIdLooksItsEndUserUp:
             ]
             return httpx.Response(200, json=body, request=request)
 
-        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        monkeypatch.setattr(
+            "stackone_ai.toolset.RateLimitRetryingClient",
+            partial(RateLimitRetryingClient, mounts={base_url: httpx.MockTransport(handle)}),
+        )
         mcp = _GuardedMcp(monkeypatch, {"a": "user-a", "b": "user-b"})
-        toolset = StackOneToolSet(api_key="k")
+        toolset = StackOneToolSet(api_key="k", base_url=base_url)
         tools = toolset.fetch_tools(account_ids=["a", "b"])
         assert sorted(t.name for t in tools) == ["tool_a", "tool_b"]
-        assert len(calls) == 1
+        assert calls == [("GET", f"{base_url}/accounts")]
         assert sorted((h["x-account-id"], h.get("x-end-user-id", "")) for h in mcp.listed) == [
             ("a", ""),
             ("a", "user-a"),
             ("b", ""),
             ("b", "user-b"),
         ]
+
+    def test_a_delayed_refusal_reuses_the_end_user_a_sibling_just_found(self, monkeypatch):
+        body = [_account(account, shared=False, origin_username=f"user-{account}") for account in ("a", "b")]
+        calls = _accounts_response(monkeypatch, body, body)
+        mcp = _GuardedMcp(monkeypatch, {"a": "user-a", "b": "user-b"})
+        toolset = StackOneToolSet(api_key="k")
+        guard = mcp._guard
+
+        def delay_b_until_a_retries(headers: dict[str, str]) -> None:
+            if headers["x-account-id"] == "b" and "x-end-user-id" not in headers:
+                toolset.fetch_tools(account_ids=["a"])
+            guard(headers)
+
+        monkeypatch.setattr(mcp, "_guard", delay_b_until_a_retries)
+        assert [t.name for t in toolset.fetch_tools(account_ids=["b"])] == ["tool_b"]
+        assert [(h["x-account-id"], h.get("x-end-user-id")) for h in mcp.listed] == [
+            ("b", None),
+            ("a", None),
+            ("a", "user-a"),
+            ("b", "user-b"),
+        ]
+        assert len(calls) == 1
+
+    def test_a_refusal_lists_again_rather_than_reuse_a_listing_older_than_its_request(self, monkeypatch):
+        """A listing started before the refused request was sent can predate a relink, so its
+        end user is not reused: the refusal makes a fresh GET /accounts."""
+        started, release = threading.Event(), threading.Event()
+        bodies = [
+            [_account("b", shared=False, origin_username="user-old")],
+            [_account("b", shared=False, origin_username="user-new")],
+        ]
+        calls: list[int] = []
+
+        def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            index = len(calls)
+            calls.append(index)
+            if index == 0:
+                started.set()
+                assert release.wait(timeout=5)
+            return httpx.Response(200, json=bodies[index], request=request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        mcp = _GuardedMcp(monkeypatch, {"b": "user-new"})
+        toolset = StackOneToolSet(api_key="k")
+        older = threading.Thread(target=toolset.fetch_accounts)
+        older.start()
+        assert started.wait(timeout=5)
+        guard = mcp._guard
+
+        def finish_the_older_listing_while_b_is_in_flight(headers: dict[str, str]) -> None:
+            if headers["x-account-id"] == "b" and "x-end-user-id" not in headers:
+                release.set()
+                older.join(timeout=5)
+            guard(headers)
+
+        monkeypatch.setattr(mcp, "_guard", finish_the_older_listing_while_b_is_in_flight)
+        assert [t.name for t in toolset.fetch_tools(account_ids=["b"])] == ["tool_b"]
+        assert [(h["x-account-id"], h.get("x-end-user-id")) for h in mcp.listed] == [
+            ("b", None),
+            ("b", "user-new"),
+        ]
+        assert len(calls) == 2
+
+    def test_a_refusal_does_not_join_a_listing_older_than_its_request(self, monkeypatch):
+        """Nor is a listing still in flight joined when it started before the refused request."""
+        started, release = threading.Event(), threading.Event()
+
+        class Listing(concurrent.futures.Future):  # type: ignore[type-arg]
+            def result(self, timeout: float | None = None) -> Any:
+                release.set()
+                return super().result(timeout)
+
+        monkeypatch.setattr(concurrent.futures, "Future", Listing)
+        bodies = [
+            [_account("b", shared=False, origin_username="user-old")],
+            [_account("b", shared=False, origin_username="user-new")],
+        ]
+        calls: list[int] = []
+
+        def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            index = len(calls)
+            calls.append(index)
+            if index == 0:
+                started.set()
+                assert release.wait(timeout=5)
+            return httpx.Response(200, json=bodies[index], request=request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        mcp = _GuardedMcp(monkeypatch, {"b": "user-new"})
+        toolset = StackOneToolSet(api_key="k")
+        older = threading.Thread(target=toolset.fetch_accounts)
+        older.start()
+        assert started.wait(timeout=5)
+        try:
+            assert [t.name for t in toolset.fetch_tools(account_ids=["b"])] == ["tool_b"]
+        finally:
+            release.set()
+            older.join(timeout=5)
+        assert [(h["x-account-id"], h.get("x-end-user-id")) for h in mcp.listed] == [
+            ("b", None),
+            ("b", "user-new"),
+        ]
+        assert len(calls) == 2
+        assert toolset._end_user_id("b") == "user-new"
 
     def test_a_lookup_joins_the_latest_accounts_listing_still_in_flight(self, monkeypatch):
         """An older listing finishing must not stop a lookup joining a newer one in flight."""
