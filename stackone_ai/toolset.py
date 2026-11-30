@@ -260,6 +260,8 @@ class StackOneToolSet:
         # The GET /accounts in flight, if any: an account's end user is looked up by joining
         # it rather than making another.
         self._fetching_accounts: concurrent.futures.Future[list[JsonDict]] | None = None
+        # The sequence (below) that GET /accounts started as.
+        self._fetching_accounts_sequence = 0
         self._include_non_shared = include_non_shared
         # Bumped at the start of every fetch_accounts() call, so two overlapping calls —
         # fetch_accounts() racing discovery, say — are ordered by when they started
@@ -495,11 +497,12 @@ class StackOneToolSet:
         endpoint = f"{self.base_url.rstrip('/')}/mcp"
         if mode:
             endpoint = f"{endpoint}?tool-mode={mode}"
+        # One for the whole fan-out, so accounts refused together share one GET /accounts.
+        look_up = self._end_user_look_up()
 
         def _fetch_for_account(
             account: str | None,
         ) -> list[_Listing]:
-            look_up = self._end_user_look_up()
             without_end_user = [account] if account is not None and self._end_user_id(account) is None else []
             listed = retry_for_end_user(
                 lambda: fetch_mcp_tools(endpoint, self._build_mcp_headers(account), timeout=self._timeout),
@@ -909,6 +912,7 @@ class StackOneToolSet:
             sequence = self._accounts_sequence
             fetching: concurrent.futures.Future[list[JsonDict]] = concurrent.futures.Future()
             self._fetching_accounts = fetching
+            self._fetching_accounts_sequence = sequence
         return self._settle_accounts(fetching, sequence)
 
     def _settle_accounts(
@@ -1009,9 +1013,9 @@ class StackOneToolSet:
         return accounts
 
     def _end_user_look_up(self) -> Callable[[str, Exception], bool]:
-        """The end-user look-up for a request about to be made: it may reuse the end user of a
-        GET /accounts started from now on, but not of one started earlier, which can predate a
-        relink the refusal reflects.
+        """The end-user look-up for requests about to be made: it may join or reuse a GET
+        /accounts started from now on, but not one started earlier, which can predate a relink
+        the refusal reflects.
         """
         with self._cache_lock:
             listed_after = self._accounts_sequence
@@ -1021,9 +1025,10 @@ class StackOneToolSet:
         """Given the API's refusal of an account's request for want of its end user, list the
         accounts and say whether that one now has an end user recorded to retry with.
 
-        A GET /accounts already in flight is joined rather than another made. One that already
-        recorded the account's end user is reused instead when it started after ``listed_after``,
-        the last listing started before the refused request was made. If the listing fails, the
+        A GET /accounts already in flight is joined rather than another made, and one that already
+        recorded the account's end user is reused, but only when it started after ``listed_after``,
+        the last listing started before the call that made the refused request: an older one can
+        predate a relink the refusal reflects, so another is made instead. If the listing fails, the
         refusal is raised with that failure as its cause: a key without the scope to list
         accounts would otherwise be told only that the header does not match.
         """
@@ -1041,6 +1046,8 @@ class StackOneToolSet:
     ) -> None:
         with self._cache_lock:
             fetching = self._fetching_accounts
+            if listed_after is not None and self._fetching_accounts_sequence <= listed_after:
+                fetching = None
             sequence = 0
             if fetching is None:
                 if (
@@ -1053,6 +1060,7 @@ class StackOneToolSet:
                 self._accounts_sequence += 1
                 sequence = self._accounts_sequence
                 fetching = self._fetching_accounts = concurrent.futures.Future()
+                self._fetching_accounts_sequence = sequence
         if sequence:
             with contextlib.suppress(Exception):
                 self._settle_accounts(fetching, sequence)

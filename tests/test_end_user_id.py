@@ -825,6 +825,48 @@ class TestAPassedIdLooksItsEndUserUp:
         ]
         assert len(calls) == 2
 
+    def test_a_refusal_does_not_join_a_listing_older_than_its_request(self, monkeypatch):
+        """Nor is a listing still in flight joined when it started before the refused request."""
+        started, release = threading.Event(), threading.Event()
+
+        class Listing(concurrent.futures.Future):  # type: ignore[type-arg]
+            def result(self, timeout: float | None = None) -> Any:
+                release.set()
+                return super().result(timeout)
+
+        monkeypatch.setattr(concurrent.futures, "Future", Listing)
+        bodies = [
+            [_account("b", shared=False, origin_username="user-old")],
+            [_account("b", shared=False, origin_username="user-new")],
+        ]
+        calls: list[int] = []
+
+        def handle(_self: Any, request: httpx.Request) -> httpx.Response:
+            index = len(calls)
+            calls.append(index)
+            if index == 0:
+                started.set()
+                assert release.wait(timeout=5)
+            return httpx.Response(200, json=bodies[index], request=request)
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+        mcp = _GuardedMcp(monkeypatch, {"b": "user-new"})
+        toolset = StackOneToolSet(api_key="k")
+        older = threading.Thread(target=toolset.fetch_accounts)
+        older.start()
+        assert started.wait(timeout=5)
+        try:
+            assert [t.name for t in toolset.fetch_tools(account_ids=["b"])] == ["tool_b"]
+        finally:
+            release.set()
+            older.join(timeout=5)
+        assert [(h["x-account-id"], h.get("x-end-user-id")) for h in mcp.listed] == [
+            ("b", None),
+            ("b", "user-new"),
+        ]
+        assert len(calls) == 2
+        assert toolset._end_user_id("b") == "user-new"
+
     def test_a_lookup_joins_the_latest_accounts_listing_still_in_flight(self, monkeypatch):
         """An older listing finishing must not stop a lookup joining a newer one in flight."""
         joined = threading.Event()
