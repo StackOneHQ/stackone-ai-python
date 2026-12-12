@@ -705,8 +705,10 @@ class TestAPassedIdLooksItsEndUserUp:
         monkeypatch.setattr("stackone_ai.tools._sleep", lambda _delay: None)
         _accounts_response(monkeypatch, 429, 429, 429, 429)
         _GuardedMcp(monkeypatch, {"a": "user-a"})
-        with pytest.raises(StackOneAPIError) as excinfo:
-            StackOneToolSet(api_key="k").fetch_tools(account_ids=["a", "b"])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", lambda **_kwargs: pool)
+            with pytest.raises(StackOneAPIError) as excinfo:
+                StackOneToolSet(api_key="k").fetch_tools(account_ids=["a", "b"])
         assert excinfo.value.status_code == 429
 
     def test_a_refusal_quoting_the_account_id_is_still_looked_up(self, monkeypatch):
