@@ -705,8 +705,10 @@ class TestAPassedIdLooksItsEndUserUp:
         monkeypatch.setattr("stackone_ai.tools._sleep", lambda _delay: None)
         _accounts_response(monkeypatch, 429, 429, 429, 429)
         _GuardedMcp(monkeypatch, {"a": "user-a"})
+        # A 429 returns immediately, even if the other account is still running.
+        # Join the real workers before pytest restores the HTTP and MCP transports.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", lambda **_kwargs: pool)
+            monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", lambda max_workers: pool)
             with pytest.raises(StackOneAPIError) as excinfo:
                 StackOneToolSet(api_key="k").fetch_tools(account_ids=["a", "b"])
         assert excinfo.value.status_code == 429
