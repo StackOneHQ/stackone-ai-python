@@ -100,3 +100,6 @@ directory = "coverage/html"
 
 [tool.uv]
 link-mode = "clone"
+
+# The optional Pydantic AI MCP client must keep the FastMCP fixes from #297.
+constraint-dependencies = ["fastmcp-slim>=4.2.9"]
