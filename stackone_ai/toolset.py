@@ -260,6 +260,8 @@ class StackOneToolSet:
         # The GET /accounts in flight, if any: an account's end user is looked up by joining
         # it rather than making another.
         self._fetching_accounts: concurrent.futures.Future[list[JsonDict]] | None = None
+        # The sequence (below) that GET /accounts started as.
+        self._fetching_accounts_sequence = 0
         self._include_non_shared = include_non_shared
         # Bumped at the start of every fetch_accounts() call, so two overlapping calls —
         # fetch_accounts() racing discovery, say — are ordered by when they started
@@ -495,6 +497,8 @@ class StackOneToolSet:
         endpoint = f"{self.base_url.rstrip('/')}/mcp"
         if mode:
             endpoint = f"{endpoint}?tool-mode={mode}"
+        # One for the whole fan-out, so accounts refused together share one GET /accounts.
+        look_up = self._end_user_look_up()
 
         def _fetch_for_account(
             account: str | None,
@@ -503,7 +507,7 @@ class StackOneToolSet:
             listed = retry_for_end_user(
                 lambda: fetch_mcp_tools(endpoint, self._build_mcp_headers(account), timeout=self._timeout),
                 without_end_user,
-                self._look_up_end_user,
+                look_up,
             )
             return [(tool_def, account, endpoint) for tool_def in listed]
 
@@ -580,8 +584,9 @@ class StackOneToolSet:
             listed = fetch_mcp_tools(endpoint, self._build_mcp_headers(None), timeout=self._timeout)
             return [(tool_def, None, endpoint) for tool_def in listed]
 
+        look_up = self._end_user_look_up()
         without_end_user = [account for account in account_scope if self._end_user_id(account) is None]
-        listings = retry_for_end_user(_list, without_end_user, self._look_up_end_user)
+        listings = retry_for_end_user(_list, without_end_user, look_up)
 
         with self._cache_lock:
             if generation == self._cache_generation:
@@ -907,6 +912,7 @@ class StackOneToolSet:
             sequence = self._accounts_sequence
             fetching: concurrent.futures.Future[list[JsonDict]] = concurrent.futures.Future()
             self._fetching_accounts = fetching
+            self._fetching_accounts_sequence = sequence
         return self._settle_accounts(fetching, sequence)
 
     def _settle_accounts(
@@ -1006,16 +1012,28 @@ class StackOneToolSet:
                 self._end_user_ids_sequence = sequence
         return accounts
 
-    def _look_up_end_user(self, account_id: str, refusal: Exception) -> bool:
+    def _end_user_look_up(self) -> Callable[[str, Exception], bool]:
+        """The end-user look-up for requests about to be made: it may join or reuse a GET
+        /accounts started from now on, but not one started earlier, which can predate a relink
+        the refusal reflects.
+        """
+        with self._cache_lock:
+            listed_after = self._accounts_sequence
+        return functools.partial(self._look_up_end_user, listed_after=listed_after)
+
+    def _look_up_end_user(self, account_id: str, refusal: Exception, listed_after: int | None = None) -> bool:
         """Given the API's refusal of an account's request for want of its end user, list the
         accounts and say whether that one now has an end user recorded to retry with.
 
-        A GET /accounts already in flight is joined rather than another made. If it fails, the
+        A GET /accounts already in flight is joined rather than another made, and one that already
+        recorded the account's end user is reused, but only when it started after ``listed_after``,
+        the last listing started before the call that made the refused request: an older one can
+        predate a relink the refusal reflects, so another is made instead. If the listing fails, the
         refusal is raised with that failure as its cause: a key without the scope to list
         accounts would otherwise be told only that the header does not match.
         """
         try:
-            self._join_accounts_listing()
+            self._join_accounts_listing(account_id, listed_after)
         except Exception as exc:
             # A rate limit is the key's, not the account's, and stays fatal to a fan-out.
             if is_rate_limited(exc):
@@ -1023,19 +1041,26 @@ class StackOneToolSet:
             raise refusal from exc
         return self._end_user_id(account_id) is not None
 
-    def _join_accounts_listing(self) -> None:
-        """Wait for the GET /accounts in flight, or make one: what it records is then current.
-
-        Raises:
-            Exception: Whatever that GET /accounts failed with.
-        """
+    def _join_accounts_listing(
+        self, missing_end_user_for: str | None = None, listed_after: int | None = None
+    ) -> None:
         with self._cache_lock:
             fetching = self._fetching_accounts
+            if listed_after is not None and self._fetching_accounts_sequence <= listed_after:
+                fetching = None
             sequence = 0
             if fetching is None:
+                if (
+                    missing_end_user_for is not None
+                    and listed_after is not None
+                    and self._end_user_ids_sequence > listed_after
+                    and missing_end_user_for in self._end_user_ids
+                ):
+                    return
                 self._accounts_sequence += 1
                 sequence = self._accounts_sequence
                 fetching = self._fetching_accounts = concurrent.futures.Future()
+                self._fetching_accounts_sequence = sequence
         if sequence:
             with contextlib.suppress(Exception):
                 self._settle_accounts(fetching, sequence)
@@ -1200,7 +1225,7 @@ class StackOneToolSet:
             served_name=served_name,
         )
         tool._end_user_id_of = self._end_user_id
-        tool._look_up_end_user = self._look_up_end_user
+        tool._end_user_look_up = self._end_user_look_up
         return tool
 
     def _normalize_schema_properties(self, schema: dict[str, Any]) -> dict[str, Any]:
